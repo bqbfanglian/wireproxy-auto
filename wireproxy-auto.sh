@@ -79,11 +79,7 @@ EOF
 
 # Only accept self-contained tunnel configurations. Preserve SOCKS authentication.
 render() {
-    awk -v port="$2" '
-    function socks() {
-        print "[Socks5]"
-        print "BindAddress = 127.0.0.1:" port
-    }
+    awk '
     NR == 1 { sub(/^\357\273\277/, "") }
     { sub(/\r$/, "") }
     /^[[:space:]]*\[/ {
@@ -92,15 +88,25 @@ render() {
         gsub(/[[:space:]]/, "", section)
         if (section == "[socks5]") {
             if (++count > 1) exit 1
-            socks()
+            print "[Socks5]"
             next
         }
         if (section != "[interface]" && section != "[peer]") exit 1
     }
     tolower($0) ~ /^[[:space:]]*wgconfig[[:space:]]*[:=]/ { exit 1 }
-    section == "[socks5]" && tolower($0) ~ /^[[:space:]]*bindaddress[[:space:]]*[:=]/ { next }
+    section == "[socks5]" && tolower($0) ~ /^[[:space:]]*bindaddress[[:space:]]*[:=]/ {
+        if (++binds > 1) exit 1
+        sub(/^[^=:]*[=:][[:space:]]*/, "")
+        sub(/[;#].*$/, "")
+        sub(/[[:space:]]+$/, "")
+        if ($0 !~ /:[0-9]+$/) exit 1
+        sub(/^.*:/, "")
+        if ($0 + 0 < 1 || $0 + 0 > 65535) exit 1
+        printf "BindAddress = 127.0.0.1:%d\n", $0
+        next
+    }
     { print }
-    END { if (!count) socks() }
+    END { if (count != 1 || binds != 1) exit 1 }
     ' "$1"
 }
 
@@ -112,13 +118,9 @@ sync_auto() {
     [[ -d $src && -r $src && -x $src && -x $bin ]] || return 1
     exec 9>"$state/lock"
     flock 9
-    local file name unit dest port listeners rc=0 next=1080
+    local file name unit dest port listeners rc=0
     local -A used=()
     trap 'rm -f "$state/.candidate"' EXIT
-    listeners=$(ss -H -ltn)
-    while read -r _ _ _ addr _; do
-        [[ -z $addr ]] || used[${addr##*:}]=1
-    done <<< "$listeners"
     for file in "$state"/*.conf; do
         name=${file##*/}; name=${name%.conf}
         if [[ ! -e "$src/$name.conf" ]]; then
@@ -127,8 +129,15 @@ sync_auto() {
             continue
         fi
         port=$(port_of "$file")
-        used[$port]=1
+        used[$port]=$name
     done
+    listeners=$(ss -H -ltn)
+    while read -r _ _ _ addr _; do
+        [[ -n $addr ]] || continue
+        port=${addr##*:}
+        [[ $port =~ ^[0-9]+$ ]] || continue
+        [[ ${used[$port]+yes} ]] || used[$port]='(TCP)'
+    done <<< "$listeners"
     for file in "$src"/*.conf; do
         name=${file##*/}; name=${name%.conf}
         if [[ ! $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$ || ! -f $file || -L $file ]]; then
@@ -137,21 +146,18 @@ sync_auto() {
         fi
         dest=$state/$name.conf
         unit=wireproxy-auto@$name.service
-        if [[ -f $dest ]]; then
-            port=$(port_of "$dest")
-        else
-            while [[ ${used[$next]+yes} ]]; do ((next+=1)); done
-            (( next <= 65535 )) || { echo '无可用端口' >&2; return 1; }
-            port=$next
-        fi
-        if ! render "$file" "$port" > "$state/.candidate"; then
-            echo "$name 配置格式不支持，保留已有实例" >&2
+        if ! render "$file" > "$state/.candidate"; then
+            echo "$name 配置错误，请检查 [Socks5] 和 BindAddress 端口 (1-65535)，保留已有实例" >&2
+            rc=1
+        elif port=$(port_of "$state/.candidate") && [[ ${used[$port]:-$name} != "$name" ]]; then
+            echo "$name 端口 $port 已被 ${used[$port]} 占用，保留已有实例" >&2
             rc=1
         elif cmp -s "$state/.candidate" "$dest"; then
-            :
+            systemctl start "$unit" || rc=1
+            continue
         elif timeout 20 "$bin" -n -c "$state/.candidate" >/dev/null 2>&1; then
             mv -f "$state/.candidate" "$dest"
-            used[$port]=1
+            used[$port]=$name
             echo "$name 127.0.0.1:$port"
             systemctl restart "$unit" || rc=1
             continue
