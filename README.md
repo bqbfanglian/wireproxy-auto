@@ -16,7 +16,16 @@ bash wireproxy-auto.sh install
 
 ## 添加和管理线路
 
-例如，当前目录有两份已填好密钥的配置，可以执行
+每个文件自行指定端口。例如，`hk.conf` 在 WireGuard 配置后面写入以下内容
+
+```ini
+[Socks5]
+BindAddress = 127.0.0.1:18080
+```
+
+在 `jp.conf` 中将端口设为 `28080`。如果已有 `[Socks5]` 段，直接修改其中的 `BindAddress`，不要重复添加。脚本仅读取端口，运行时始终绑定 `127.0.0.1`。WireGuard 的 `ListenPort` 和 `Endpoint` 不影响 SOCKS5 端口。
+
+在两份完整配置所在目录执行
 
 ```bash
 install -m 600 hk.conf jp.conf /etc/wireproxy-auto/conf.d/
@@ -24,22 +33,22 @@ wireproxy-auto sync
 wireproxy-auto status
 ```
 
-空闲端口从 1080 开始分配。示例输出如下
+示例输出如下
 
 ```text
 NAME                     SOCKS5                 SERVICE
-hk                       127.0.0.1:1080         active
-jp                       127.0.0.1:1081         active
+hk                       127.0.0.1:18080        active
+jp                       127.0.0.1:28080        active
 ```
 
-- 每隔约 15 秒自动扫描一次，也可以随时运行 `wireproxy-auto sync`。首次按文件名排序，已有线路在修改配置或重启后保留端口。新线路跳过已监听的 TCP 端口。
+- 每隔约 15 秒自动扫描一次，也可以随时运行 `wireproxy-auto sync`。端口必须为 1 到 65535 的整数且各不相同。缺失、无效或冲突时会报错，不自动分配其他端口。旧实例继续使用上次有效的配置。两条线路互换端口时，可先将其中一条临时改为未占用端口并同步。
 - 修改配置只重启内容发生变化的实例。格式检查或 wireproxy 的 `-n` 校验失败时保留上次通过校验的副本。通过校验不保证节点可用。
 - 把 `hk.conf` 改名为 `hk.conf.off` 或移出目录，下一次扫描会停止该实例并释放端口。单独执行 `systemctl stop` 后，自动扫描会重新启动它。
-- 仅监听本机 IPv4。运行副本会替换原来的 SOCKS5 地址和端口，保留用户名和密码等设置。没有认证的代理可被本机其他用户使用。
+- 保留用户名和密码等设置。没有认证的代理可被本机其他用户使用。
 
 ## 配置要求
 
-使用独立完整的 [wireproxy 配置](https://github.com/windtf/wireproxy#sample-config-file)，包含 `[Interface]` 和 `[Peer]`。可带一个 `[Socks5]`，省略时自动添加。不支持外部 `WGConfig` 引用、HTTP、端口转发或其他额外段。多条线路请使用各自的 WireGuard 客户端密钥，避免共用同一个固定的 UDP ListenPort。
+使用独立完整的 [wireproxy 配置](https://github.com/windtf/wireproxy#sample-config-file)，包含 `[Interface]`、`[Peer]` 和一个 `[Socks5]`。不支持外部 `WGConfig` 引用、HTTP、端口转发或其他额外段。多条线路请使用各自的 WireGuard 客户端密钥，避免共用同一个固定的 UDP ListenPort。
 
 文件名以英文字母或数字开头，主体最多 100 个字符，可包含字母、数字、点、短横线和下划线，扩展名为小写 `.conf`。只读取目录直属的普通文件。建议先上传为 `.tmp` 再改名。
 
@@ -50,7 +59,7 @@ jp                       127.0.0.1:1081         active
 将示例中的端口和线路名换成实际值。若启用了认证，请给 curl 加上 `--proxy-user 用户名` 并按提示输入密码。
 
 ```bash
-curl --max-time 15 --proxy socks5h://127.0.0.1:1080 https://api.ipify.org
+curl --max-time 15 --proxy socks5h://127.0.0.1:18080 https://api.ipify.org
 journalctl -u wireproxy-auto@hk.service -n 50 --no-pager
 journalctl -u wireproxy-auto.service -n 50 --no-pager
 systemctl status wireproxy-auto.timer
